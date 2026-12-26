@@ -9,27 +9,153 @@ const API_URL =
 
 function Gallery() {
   const [products, setProducts] = useState([]);
+  const [offers, setOffers] = useState([]);
   const [showAll, setShowAll] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`${API_URL}?action=getProducts`)
-      .then((res) => {
-        if (!res.ok) {
-          throw new Error("Failed to fetch products");
+    const fetchData = async () => {
+      try {
+        const [productRes, offerRes] = await Promise.all([
+          fetch(`${API_URL}?action=getProducts`),
+          fetch(`${API_URL}?action=getOffers`),
+        ]);
+
+        if (!productRes.ok || !offerRes.ok) {
+          throw new Error("Failed to fetch data");
         }
-        return res.json();
-      })
-      .then((data) => {
-        if (Array.isArray(data)) {
-          setProducts(data);
-        } else {
-          console.error("Invalid product data:", data);
-        }
-      })
-      .catch((err) => console.error("Products error:", err))
-      .finally(() => setLoading(false));
+
+        const productData = await productRes.json();
+        const offerData = await offerRes.json();
+
+        setProducts(Array.isArray(productData) ? productData : []);
+        setOffers(Array.isArray(offerData) ? offerData : []);
+      } catch (err) {
+        console.error("Gallery data error:", err);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchData();
   }, []);
+
+  const today = new Date();
+  const todayString = [
+    today.getFullYear(),
+    String(today.getMonth() + 1).padStart(2, "0"),
+    String(today.getDate()).padStart(2, "0"),
+  ].join("-");
+
+  const activeOffers = offers.filter((offer) => {
+    const active =
+      offer.active === true ||
+      String(offer.active).toLowerCase() === "true";
+
+    const startValid =
+      !offer.startDate ||
+      todayString >= String(offer.startDate).slice(0, 10);
+
+    const endValid =
+      !offer.endDate ||
+      todayString <= String(offer.endDate).slice(0, 10);
+
+    const noCoupon = !String(offer.coupon || "").trim();
+
+    return active && startValid && endValid && noCoupon;
+  });
+
+  const getProductPrice = (price) => {
+    const value = Number(String(price || "").replace(/[^0-9.]/g, ""));
+    return Number.isFinite(value) ? value : 0;
+  };
+
+  const getSelectedProducts = (offer) => {
+    let selected = offer.selectedProducts || [];
+
+    if (typeof selected === "string") {
+      try {
+        selected = JSON.parse(selected);
+      } catch {
+        selected = selected.split(",");
+      }
+    }
+
+    if (!Array.isArray(selected)) return [];
+
+    return selected.map((product) => {
+      if (typeof product === "object" && product !== null) {
+        return String(
+          product.id || product.productId || product.title || ""
+        );
+      }
+
+      return String(product);
+    });
+  };
+
+  const getProductOffer = (item) => {
+    const originalPrice = getProductPrice(item.price);
+
+    if (!originalPrice) return null;
+
+    let bestOffer = null;
+
+    activeOffers.forEach((offer) => {
+      const amount = Number(offer.amount);
+      if (!amount || amount <= 0) return;
+
+      const type = String(offer.type || "")
+        .toLowerCase()
+        .replace(/[\s_-]/g, "");
+
+      const selectedProducts = getSelectedProducts(offer);
+
+      const isSelectedOffer =
+        type.includes("selected") || selectedProducts.length > 0;
+
+      if (isSelectedOffer) {
+        const isProductSelected = selectedProducts.some(
+          (selectedId) =>
+            selectedId === String(item.id) ||
+            selectedId === String(item.title)
+        );
+
+        if (!isProductSelected) return;
+      }
+
+      let discount = 0;
+      let label = "";
+
+      if (
+        type === "percentage" ||
+        type === "selected" ||
+        type === "selectedproducts"
+      ) {
+        if (amount > 100) return;
+
+        discount = (originalPrice * amount) / 100;
+        label = `${amount}% OFF`;
+      } else if (type === "flat") {
+        discount = amount;
+        label = `₹${amount} OFF`;
+      } else {
+        return;
+      }
+
+      discount = Math.min(discount, originalPrice);
+
+      if (!bestOffer || discount > bestOffer.discount) {
+        bestOffer = {
+          discount,
+          finalPrice: originalPrice - discount,
+          label,
+        };
+      }
+    });
+
+    return bestOffer;
+  };
 
   const featuredArtworks = products.filter(
     (item) => item.category === "Featured"
@@ -41,51 +167,75 @@ function Gallery() {
 
   const renderProducts = (items) => (
     <div className="grid md:grid-cols-3 gap-8">
-      {items.map((item) => (
-        <div
-          key={item.id}
-          className="bg-white rounded-xl overflow-hidden shadow-md hover:shadow-2xl hover:-translate-y-2 transition duration-300"
-        >
-          <div className="overflow-hidden bg-amber-100">
-            <img
-              src={item.image}
-              alt={item.title || "Handmade artwork"}
-              referrerPolicy="no-referrer"
-              loading="lazy"
-              onLoad={() =>
-                console.log("Image loaded:", item.title)
-              }
-              onError={(e) => {
-                console.error("Image failed:", item.image);
-                e.currentTarget.alt = "Image could not be loaded";
-              }}
-              className="w-full h-64 object-cover hover:scale-110 transition duration-500"
-            />
+      {items.map((item) => {
+        const productOffer = getProductOffer(item);
+
+        return (
+          <div
+            key={item.id}
+            className="bg-white rounded-xl overflow-hidden shadow-md hover:shadow-2xl hover:-translate-y-2 transition duration-300"
+          >
+            <div className="overflow-hidden bg-amber-100 relative">
+              <img
+                src={item.image}
+                alt={item.title || "Handmade artwork"}
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                onError={(e) => {
+                  console.error("Image failed:", item.image);
+                  e.currentTarget.alt = "Image could not be loaded";
+                }}
+                className="w-full h-64 object-cover hover:scale-110 transition duration-500"
+              />
+
+              {productOffer && (
+                <span className="absolute top-3 right-3 bg-red-600 text-white text-sm font-bold px-3 py-2 rounded-full shadow">
+                  {productOffer.label}
+                </span>
+              )}
+            </div>
+
+            <div className="p-5">
+              <h3 className="text-xl font-semibold text-amber-900">
+                {item.title}
+              </h3>
+
+              {productOffer ? (
+                <div className="mt-2">
+                  <p className="text-gray-500 line-through text-base">
+                    {item.price}
+                  </p>
+
+                  <p className="text-xl font-bold text-green-700">
+                    ₹{productOffer.finalPrice.toLocaleString("en-IN", {
+                      maximumFractionDigits: 2,
+                    })}
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-2 text-lg font-bold text-green-700">
+                  {item.price}
+                </p>
+              )}
+
+              <p className="mt-2 text-amber-700">
+                Made on Request
+              </p>
+
+              <Link
+                to="/orders"
+                state={{
+                  artwork: item.title,
+                  price: item.price,
+                }}
+                className="inline-block mt-4 bg-amber-800 text-white px-4 py-2 rounded-lg hover:bg-amber-900 transition"
+              >
+                Request Similar Artwork
+              </Link>
+            </div>
           </div>
-
-          <div className="p-5">
-            <h3 className="text-xl font-semibold text-amber-900">
-              {item.title}
-            </h3>
-
-            <p className="mt-2 text-lg font-bold text-green-700">
-              {item.price}
-            </p>
-
-            <p className="mt-2 text-amber-700">
-              Made on Request
-            </p>
-
-            <Link
-              to="/orders"
-              state={{ artwork: item.title }}
-              className="inline-block mt-4 bg-amber-800 text-white px-4 py-2 rounded-lg hover:bg-amber-900 transition"
-            >
-              Request Similar Artwork
-            </Link>
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -132,9 +282,7 @@ function Gallery() {
                   </div>
 
                   <div className="mt-10">
-                    {renderProducts(
-                      showAll ? otherArtworks : []
-                    )}
+                    {renderProducts(showAll ? otherArtworks : [])}
                   </div>
 
                   <div className="text-center mt-10">
@@ -142,9 +290,7 @@ function Gallery() {
                       onClick={() => setShowAll(!showAll)}
                       className="bg-amber-800 text-white px-6 py-3 rounded-lg hover:bg-amber-900 transition"
                     >
-                      {showAll
-                        ? "Show Less"
-                        : "View More Creations"}
+                      {showAll ? "Show Less" : "View More Creations"}
                     </button>
                   </div>
                 </>
